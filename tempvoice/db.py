@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS user_permissions (
     permission_type TEXT   NOT NULL,
     PRIMARY KEY (guild_id, user_id, member_id)
 );
+CREATE TABLE IF NOT EXISTS panel_settings (
+    guild_id         BIGINT PRIMARY KEY,
+    panel_channel_id BIGINT,
+    title            TEXT,
+    description      TEXT
+);
 CREATE TABLE IF NOT EXISTS admins (
     guild_id   BIGINT NOT NULL,
     user_id    BIGINT NOT NULL,
@@ -86,6 +92,7 @@ CONFIG_FIELDS = {"trigger_channel_id", "category_id", "default_user_limit",
 CHANNEL_FIELDS = {"owner_id", "channel_name", "user_limit", "is_locked", "is_hidden"}
 PREF_FIELDS = {"channel_name", "user_limit", "bitrate", "is_locked", "is_hidden"}
 MAX_SAVED_PERMS = 50
+PANEL_FIELDS = {"panel_channel_id", "title", "description"}
 
 
 class _SqliteBackend:
@@ -296,4 +303,16 @@ class Database:
         await self.b.execute_many([
             ("DELETE FROM user_settings WHERE guild_id=? AND user_id=?", (guild_id, user_id)),
             ("DELETE FROM user_permissions WHERE guild_id=? AND user_id=?", (guild_id, user_id)),
+        ])
+
+    # ---- control panel settings (channel + editable embed text) ----------
+    async def get_panel(self, guild_id: int) -> dict | None:
+        return await self.b.fetchrow("SELECT * FROM panel_settings WHERE guild_id=?", (guild_id,))
+
+    async def upsert_panel(self, guild_id: int, **fields) -> None:
+        assert fields and set(fields) <= PANEL_FIELDS
+        sets = ", ".join(f"{k}=?" for k in fields)
+        await self.b.execute_many([
+            ("INSERT INTO panel_settings(guild_id) VALUES (?) ON CONFLICT DO NOTHING", (guild_id,)),
+            (f"UPDATE panel_settings SET {sets} WHERE guild_id=?", (*fields.values(), guild_id)),
         ])

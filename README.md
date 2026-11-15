@@ -8,7 +8,11 @@ python -m venv .venv && .venv\Scripts\pip install -r requirements.txt
 copy .env.example .env      # set DISCORD_TOKEN
 .venv\Scripts\python main.py
 ```
-Then in your server run `/tempvoice setup` (needs Manage Server).
+Then in your server run `/tempvoice setup` (needs Manage Server). It is the **only slash command**: it
+configures Join to Create and posts the control panel in a text channel (`#tempvoice-panel`, created if you
+don't pick one). Members control their rooms **only through the panel**, which is also posted inside every
+new room's own chat. Admins (Manage Server) can change the panel's title and description with the
+**Edit Text** button on the channel panel; the text is saved per server and used for all new panels.
 
 ## VoiceGuard (voice moderation)
 Text commands (prefix `!` or `.` from `PREFIXES`, or an @mention of the bot). Target = nothing / `all`

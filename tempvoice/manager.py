@@ -156,7 +156,8 @@ class TempVoiceManager:
                 # The bot needs its own member-level override: locking/hiding denies @everyone, and
                 # without this the bot would lose access to the channel it has to keep managing.
                 await channel.set_permissions(guild.me, overwrite=discord.PermissionOverwrite(
-                    view_channel=True, connect=True, manage_channels=True, move_members=True))
+                    view_channel=True, connect=True, manage_channels=True, move_members=True,
+                    send_messages=True, embed_links=True, read_message_history=True))
                 await channel.set_permissions(member, overwrite=discord.PermissionOverwrite(
                     view_channel=True, connect=True, move_members=True))
             except discord.Forbidden:
@@ -169,6 +170,17 @@ class TempVoiceManager:
                 # Member left before we could move them (or no Move Members perm).
                 log.info("move failed, removing channel %s", channel.id)
                 await self.delete_channel(channel.id)
+                return
+            await self._post_room_panel(channel)
+
+    async def _post_room_panel(self, channel: discord.VoiceChannel) -> None:
+        """Post the control panel in the room's own text chat (members control the room from here)."""
+        from .panel import ControlPanel, load_embed  # local import: panel imports this module
+        try:
+            await channel.send(embed=await load_embed(self.db, channel.guild.id),
+                               view=ControlPanel(show_edit=False))
+        except discord.HTTPException:
+            log.warning("could not post the panel in room %s (needs Send Messages / Embed Links)", channel.id)
 
     async def _restore_prefs(self, channel: discord.VoiceChannel, owner: discord.Member, pref: dict) -> None:
         """Re-apply the owner's saved lock/hide state and permit/reject lists to a new room."""

@@ -11,7 +11,8 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from tempvoice.cog import ControlPanel, TempVoiceCog
+from tempvoice.cog import TempVoiceCog
+from tempvoice.panel import ControlPanel
 from tempvoice.db import Database
 from tempvoice.manager import TempVoiceManager
 from voiceguard.cog import VoiceGuardCog
@@ -46,7 +47,7 @@ class TempVoiceBot(commands.Bot):
         await self.add_cog(TempVoiceCog(self))
         prefixes = [p.strip() for p in os.getenv("PREFIXES", "!,.").split(",") if p.strip()]
         await self.add_cog(VoiceGuardCog(self, self.db, prefixes))
-        self.add_view(ControlPanel())
+        self.add_view(ControlPanel(show_edit=True))
         dev_guild = os.getenv("DEV_GUILD_ID")
         if dev_guild:
             guild = discord.Object(int(dev_guild))
