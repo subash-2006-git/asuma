@@ -37,11 +37,30 @@ CREATE TABLE IF NOT EXISTS channel_permissions (
     permission_type TEXT   NOT NULL,
     UNIQUE (channel_id, member_id)
 );
+CREATE TABLE IF NOT EXISTS user_settings (
+    guild_id     BIGINT NOT NULL,
+    user_id      BIGINT NOT NULL,
+    channel_name TEXT,
+    user_limit   INTEGER,
+    bitrate      INTEGER,
+    is_locked    INTEGER,
+    is_hidden    INTEGER,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS user_permissions (
+    guild_id        BIGINT NOT NULL,
+    user_id         BIGINT NOT NULL,
+    member_id       BIGINT NOT NULL,
+    permission_type TEXT   NOT NULL,
+    PRIMARY KEY (guild_id, user_id, member_id)
+);
 """
 
 CONFIG_FIELDS = {"trigger_channel_id", "category_id", "default_user_limit",
                  "cleanup_delay", "enabled", "ownership_mode"}
 CHANNEL_FIELDS = {"owner_id", "channel_name", "user_limit", "is_locked", "is_hidden"}
+PREF_FIELDS = {"channel_name", "user_limit", "bitrate", "is_locked", "is_hidden"}
+MAX_SAVED_PERMS = 50
 
 
 class _SqliteBackend:
@@ -217,3 +236,39 @@ class Database:
 
     async def get_permissions(self, channel_id: int) -> list[dict]:
         return await self.b.fetch("SELECT * FROM channel_permissions WHERE channel_id=?", (channel_id,))
+
+    # ---- saved per-user preferences (restored when the user creates a new room) ----
+    async def get_pref(self, guild_id: int, user_id: int) -> dict | None:
+        return await self.b.fetchrow(
+            "SELECT * FROM user_settings WHERE guild_id=? AND user_id=?", (guild_id, user_id))
+
+    async def upsert_pref(self, guild_id: int, user_id: int, **fields) -> None:
+        assert fields and set(fields) <= PREF_FIELDS
+        sets = ", ".join(f"{k}=?" for k in fields)
+        await self.b.execute_many([
+            ("INSERT INTO user_settings(guild_id, user_id) VALUES (?,?) ON CONFLICT DO NOTHING",
+             (guild_id, user_id)),
+            (f"UPDATE user_settings SET {sets} WHERE guild_id=? AND user_id=?",
+             (*fields.values(), guild_id, user_id)),
+        ])
+
+    async def get_user_perms(self, guild_id: int, user_id: int) -> list[dict]:
+        return await self.b.fetch(
+            "SELECT member_id, permission_type FROM user_permissions WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id))
+
+    async def set_user_perm(self, guild_id: int, user_id: int, member_id: int, kind: str) -> None:
+        count = await self.b.fetchrow(
+            "SELECT COUNT(*) AS n FROM user_permissions WHERE guild_id=? AND user_id=?", (guild_id, user_id))
+        if int(count["n"]) >= MAX_SAVED_PERMS:
+            return
+        await self.b.execute(
+            "INSERT INTO user_permissions(guild_id, user_id, member_id, permission_type) VALUES (?,?,?,?) "
+            "ON CONFLICT(guild_id, user_id, member_id) DO UPDATE SET permission_type=excluded.permission_type",
+            (guild_id, user_id, member_id, kind))
+
+    async def clear_prefs(self, guild_id: int, user_id: int) -> None:
+        await self.b.execute_many([
+            ("DELETE FROM user_settings WHERE guild_id=? AND user_id=?", (guild_id, user_id)),
+            ("DELETE FROM user_permissions WHERE guild_id=? AND user_id=?", (guild_id, user_id)),
+        ])

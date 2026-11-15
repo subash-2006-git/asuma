@@ -131,12 +131,16 @@ class TempVoiceManager:
 
             guild = member.guild
             category = guild.get_channel(cfg["category_id"]) if cfg["category_id"] else trigger.category
-            name = sanitize_name(f"{member.display_name}'s Room")
-            limit = cfg["default_user_limit"]
+            pref = await self.db.get_pref(guild.id, member.id) or {}
+            name = sanitize_name(pref.get("channel_name") or f"{member.display_name}'s Room")
+            limit = pref["user_limit"] if pref.get("user_limit") is not None else cfg["default_user_limit"]
+            extra = {}
+            if pref.get("bitrate") and pref["bitrate"] >= 8000:
+                extra["bitrate"] = min(pref["bitrate"], guild.bitrate_limit)
 
             try:
                 channel = await guild.create_voice_channel(
-                    name, category=category, user_limit=limit,
+                    name, category=category, user_limit=limit, **extra,
                     reason=f"TempVoice: created for {member}")
             except discord.Forbidden:
                 me = guild.me.guild_permissions
@@ -158,12 +162,36 @@ class TempVoiceManager:
             except discord.Forbidden:
                 log.error("created channel %s but cannot set owner permissions (bot lacks "
                           "View/Connect/Move Members in that category); owner will still be moved", channel.id)
+            await self._restore_prefs(channel, member, pref)
             try:
                 await member.move_to(channel, reason="TempVoice: move to new channel")
             except discord.HTTPException:
                 # Member left before we could move them (or no Move Members perm).
                 log.info("move failed, removing channel %s", channel.id)
                 await self.delete_channel(channel.id)
+
+    async def _restore_prefs(self, channel: discord.VoiceChannel, owner: discord.Member, pref: dict) -> None:
+        """Re-apply the owner's saved lock/hide state and permit/reject lists to a new room."""
+        guild = channel.guild
+        locked, hidden = bool(pref.get("is_locked")), bool(pref.get("is_hidden"))
+        try:
+            if locked or hidden:
+                await channel.set_permissions(guild.default_role, overwrite=discord.PermissionOverwrite(
+                    connect=False if locked else None, view_channel=False if hidden else None))
+                await self.db.update_channel(channel.id, is_locked=int(locked), is_hidden=int(hidden))
+            for p in await self.db.get_user_perms(guild.id, owner.id):
+                target = guild.get_member(p["member_id"])
+                if target is None:
+                    try:
+                        target = await guild.fetch_member(p["member_id"])
+                    except discord.HTTPException:
+                        continue  # left the server
+                allow = p["permission_type"] == "permit"
+                await channel.set_permissions(target, overwrite=discord.PermissionOverwrite(
+                    view_channel=allow, connect=allow))
+                await self.db.set_permission(channel.id, target.id, p["permission_type"])
+        except discord.HTTPException:
+            log.exception("could not fully restore saved settings for %s in channel %s", owner.id, channel.id)
 
     @staticmethod
     async def _safe_disconnect(member: discord.Member) -> None:
@@ -268,6 +296,7 @@ class TempVoiceManager:
         except asyncio.TimeoutError:
             raise UserError("Discord limits renames to 2 per 10 minutes. Try again later.")
         await self.db.update_channel(channel.id, channel_name=name)
+        await self.db.upsert_pref(channel.guild.id, member.id, channel_name=name)
         return f"Channel renamed to **{discord.utils.escape_markdown(name)}**."
 
     async def set_limit(self, member, limit: int) -> str:
@@ -276,6 +305,7 @@ class TempVoiceManager:
             raise UserError("Limit must be between 0 (unlimited) and 99.")
         await channel.edit(user_limit=limit, reason="TempVoice: limit")
         await self.db.update_channel(channel.id, user_limit=limit)
+        await self.db.upsert_pref(channel.guild.id, member.id, user_limit=limit)
         return f"User limit set to **{limit or 'unlimited'}**."
 
     async def set_bitrate(self, member, kbps: int) -> str:
@@ -284,18 +314,21 @@ class TempVoiceManager:
         if not 8 <= kbps <= max_kbps:
             raise UserError(f"Bitrate must be between 8 and {int(max_kbps)} kbps for this server.")
         await channel.edit(bitrate=kbps * 1000, reason="TempVoice: bitrate")
+        await self.db.upsert_pref(channel.guild.id, member.id, bitrate=kbps * 1000)
         return f"Bitrate set to **{kbps} kbps**."
 
     async def set_locked(self, member, locked: bool) -> str:
         channel, _ = await self._owned(member)
         await self._set_ow(channel, channel.guild.default_role, connect=False if locked else None)
         await self.db.update_channel(channel.id, is_locked=int(locked))
+        await self.db.upsert_pref(channel.guild.id, member.id, is_locked=int(locked))
         return "Channel locked 🔒" if locked else "Channel unlocked 🔓"
 
     async def set_hidden(self, member, hidden: bool) -> str:
         channel, _ = await self._owned(member)
         await self._set_ow(channel, channel.guild.default_role, view_channel=False if hidden else None)
         await self.db.update_channel(channel.id, is_hidden=int(hidden))
+        await self.db.upsert_pref(channel.guild.id, member.id, is_hidden=int(hidden))
         return "Channel hidden 🙈" if hidden else "Channel visible 👁️"
 
     def _check_target(self, member, target, rec) -> None:
@@ -309,6 +342,7 @@ class TempVoiceManager:
         self._check_target(member, target, rec)
         await self._set_ow(channel, target, view_channel=True, connect=True)
         await self.db.set_permission(channel.id, target.id, "permit")
+        await self.db.set_user_perm(channel.guild.id, member.id, target.id, "permit")
         return f"{target.mention} can now join this channel."
 
     async def reject(self, member, target: discord.Member) -> str:
@@ -316,6 +350,7 @@ class TempVoiceManager:
         self._check_target(member, target, rec)
         await self._set_ow(channel, target, view_channel=False, connect=False)
         await self.db.set_permission(channel.id, target.id, "reject")
+        await self.db.set_user_perm(channel.guild.id, member.id, target.id, "reject")
         if target.voice and target.voice.channel == channel:
             await self._safe_disconnect(target)
         return f"{target.mention} has been rejected from this channel."
@@ -336,6 +371,10 @@ class TempVoiceManager:
             raise UserError("The owner is still in the channel.")
         await self._set_owner(channel, rec, member)
         return "You are now the owner of this channel."
+
+    async def reset_prefs(self, member) -> str:
+        await self.db.clear_prefs(member.guild.id, member.id)
+        return "Your saved room settings were cleared. Your next room will use the defaults."
 
     async def delete(self, member) -> str:
         channel, _ = await self._owned(member)

@@ -223,6 +223,10 @@ class TempVoiceCog(commands.GroupCog, group_name="tempvoice", group_description=
     async def claim(self, interaction: discord.Interaction):
         await run_action(interaction, self.tv.claim(interaction.user))
 
+    @app_commands.command(name="reset", description="Forget your saved room settings")
+    async def reset(self, interaction: discord.Interaction):
+        await run_action(interaction, self.tv.reset_prefs(interaction.user))
+
     @app_commands.command(name="delete", description="Delete your temporary channel")
     async def delete(self, interaction: discord.Interaction):
         await run_action(interaction, self.tv.delete(interaction.user))
