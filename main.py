@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from tempvoice.cog import ControlPanel, TempVoiceCog
 from tempvoice.db import Database
 from tempvoice.manager import TempVoiceManager
+from voiceguard.cog import VoiceGuardCog
 
 load_dotenv()
 logging.basicConfig(
@@ -27,6 +28,11 @@ class TempVoiceBot(commands.Bot):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
+        # VoiceGuard text commands: Server Members + Message Content are privileged intents and must
+        # also be enabled in the Discord Developer Portal.
+        intents.members = True
+        intents.guild_messages = True
+        intents.message_content = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents)
         self.db = Database(os.getenv("DATABASE_PATH", "tempvoice.db"), url=os.getenv("DATABASE_URL"))
         self.tv = TempVoiceManager(
@@ -38,6 +44,8 @@ class TempVoiceBot(commands.Bot):
         await self.db.connect()
         await self._start_health_server()
         await self.add_cog(TempVoiceCog(self))
+        prefixes = [p.strip() for p in os.getenv("PREFIXES", "!,.").split(",") if p.strip()]
+        await self.add_cog(VoiceGuardCog(self, self.db, prefixes))
         self.add_view(ControlPanel())
         dev_guild = os.getenv("DEV_GUILD_ID")
         if dev_guild:
@@ -54,7 +62,9 @@ class TempVoiceBot(commands.Bot):
             return
 
         async def health(_):
-            return web.json_response({"status": "ok", "ready": self.is_ready()})
+            ready = self.is_ready()
+            return web.json_response({"status": "ok" if ready else "starting", "ready": ready},
+                                     status=200 if ready else 503)
 
         app = web.Application()
         app.router.add_get("/", health)
@@ -63,6 +73,11 @@ class TempVoiceBot(commands.Bot):
         await self._runner.setup()
         await web.TCPSite(self._runner, "0.0.0.0", int(port)).start()
         log.info("health server on :%s", port)
+
+    async def on_message(self, message):
+        # We don't use discord.py's text-command framework (VoiceGuard has its own parser); skipping
+        # process_commands avoids "command not found" noise. Cog listeners still receive the event.
+        return
 
     async def close(self):
         if getattr(self, "_runner", None):

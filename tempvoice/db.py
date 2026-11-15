@@ -54,6 +54,31 @@ CREATE TABLE IF NOT EXISTS user_permissions (
     permission_type TEXT   NOT NULL,
     PRIMARY KEY (guild_id, user_id, member_id)
 );
+CREATE TABLE IF NOT EXISTS admins (
+    guild_id   BIGINT NOT NULL,
+    user_id    BIGINT NOT NULL,
+    added_by   BIGINT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS exclusions (
+    guild_id    BIGINT NOT NULL,
+    target_id   BIGINT NOT NULL,
+    target_type TEXT   NOT NULL,
+    added_by    BIGINT NOT NULL,
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (guild_id, target_id, target_type)
+);
+CREATE TABLE IF NOT EXISTS moderation_logs (
+    id            {autoid},
+    guild_id      BIGINT NOT NULL,
+    moderator_id  BIGINT NOT NULL,
+    action        TEXT   NOT NULL,
+    target_count  INTEGER NOT NULL,
+    success_count INTEGER NOT NULL,
+    failure_count INTEGER NOT NULL,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 CONFIG_FIELDS = {"trigger_channel_id", "category_id", "default_user_limit",

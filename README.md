@@ -10,16 +10,42 @@ copy .env.example .env      # set DISCORD_TOKEN
 ```
 Then in your server run `/tempvoice setup` (needs Manage Server).
 
+## VoiceGuard (voice moderation)
+Text commands (prefix `!` or `.` from `PREFIXES`, or an @mention of the bot). Target = nothing / `all`
+(everyone in your voice channel), `@member`, or `role @Role`.
+
+| Command | Does |
+|---|---|
+| `disconnect [target]` | disconnect from voice |
+| `server mute\|unmute\|deafen\|undeafen [target]` | server mute / deafen (unmute and undeafen ignore skips) |
+| `move all <channel>` / `move member @m <channel>` / `move role @R <channel>` | move members |
+| `skip @m` / `skip role @R` / `unskip ...` / `skip list` | protected members and roles |
+| `add admin @m` / `remove admin @m` / `admins` | admin list (add/remove: owner only) |
+| `help` | command list |
+
+Who can use it: server owner and bot owner/team (full access), custom admins (everything except managing
+admins). Everyone else gets **no reply**. The command issuer and anyone on the skip lists are never affected
+by disconnect / mute / deafen / move. Each run replies with a report (total, successful, skipped, failed)
+and is logged to `moderation_logs`.
+
+**Setup:** in the Developer Portal enable **Server Members Intent** and **Message Content Intent**
+(Bot -> Privileged Gateway Intents) *before* deploying this version, or the bot cannot log in. Re-invite with
+Mute Members, Deafen Members and Read Message History added (permission integer `29428752`).
+
+Tests: `pip install -r requirements-dev.txt` then `python -m pytest tests`.
+
 ## Bot permissions
 View Channels, Manage Channels, Move Members, Connect, Send Messages, Embed Links,
-Use Application Commands. No Administrator and no privileged intents are needed
-(only `guilds` + `voice_states`). Invite with scopes `bot applications.commands`.
+Use Application Commands, plus Mute Members, Deafen Members and Read Message History for VoiceGuard.
+No Administrator. Intents: `guilds`, `voice_states`, and the privileged `members` and `message_content`
+(VoiceGuard). Invite with scopes `bot applications.commands`.
 
 ## Layout
 - `main.py` – bot bootstrap, command sync, persistent panel registration
 - `tempvoice/db.py` – SQLite schema (`guild_config`, `temporary_channels`, `channel_permissions`)
 - `tempvoice/manager.py` – creation, cleanup timers, ownership, permit/reject, restart reconcile
 - `tempvoice/cog.py` – `/tempvoice …` commands, button control panel, gateway listeners
+- `voiceguard/` – VoiceGuard: `parser`, `resolver`, `permissions`, `exclusions`, `service`, `repo`, `handlers`, `cog`
 
 ## Behaviour notes
 - Empty temp channels are deleted after `cleanup_delay` seconds; cancelled if someone joins.
