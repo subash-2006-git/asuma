@@ -1,6 +1,7 @@
 """The control panel: embed + buttons. This is the only way members control their rooms."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
@@ -173,5 +174,8 @@ class ControlPanel(discord.ui.View):
             await i.response.send_message("❌ Only server admins (Manage Server) can edit the panel text.",
                                           ephemeral=True)
             return
-        current = await i.client.db.get_panel(i.guild.id)
+        try:  # Discord only allows 3s to respond; fall back to the defaults if the DB is slow
+            current = await asyncio.wait_for(i.client.db.get_panel(i.guild.id), timeout=2)
+        except Exception:
+            current = None
         await i.response.send_modal(EditTextModal(current, i.message))

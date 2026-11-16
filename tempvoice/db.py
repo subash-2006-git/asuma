@@ -158,7 +158,7 @@ class _PostgresBackend:
         # Short inactive lifetime avoids using connections Neon has suspended.
         self.pool = await asyncio.wait_for(asyncpg.create_pool(
             dsn, ssl="require", min_size=1, max_size=5, statement_cache_size=0,
-            max_inactive_connection_lifetime=60, command_timeout=30), timeout=60)
+            max_inactive_connection_lifetime=60, command_timeout=15), timeout=60)
         await self.pool.execute(SCHEMA.format(autoid="BIGSERIAL PRIMARY KEY"))
 
     async def close(self) -> None:
@@ -166,13 +166,34 @@ class _PostgresBackend:
             await self.pool.close()
 
     async def _retry(self, fn):
+        """Run a DB call, surviving Neon suspending idle connections.
+
+        A dead connection either raises immediately or hangs until command_timeout. Both are retried
+        on a fresh connection (stale ones are expired first) instead of failing the user's action.
+        """
+        import asyncio
+        import time
         import asyncpg
-        try:
-            return await fn()
-        except (asyncpg.exceptions.ConnectionDoesNotExistError,
-                asyncpg.exceptions.InterfaceError, ConnectionResetError, OSError):
-            log.warning("database connection lost, retrying once")
-            return await fn()
+        retryable = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError,
+                     ConnectionResetError, OSError, asyncio.TimeoutError)
+        for attempt in range(3):
+            started = time.monotonic()
+            try:
+                result = await fn()
+                took = time.monotonic() - started
+                if took > 3:
+                    log.warning("slow database call: %.1fs (Neon waking up?)", took)
+                return result
+            except retryable as e:
+                log.warning("database call failed (attempt %d/3): %s: %s",
+                            attempt + 1, type(e).__name__, e)
+                if attempt == 2:
+                    raise
+                try:
+                    await self.pool.expire_connections()
+                except Exception:
+                    pass
+                await asyncio.sleep(0.5 * (attempt + 1))
 
     async def execute(self, sql: str, args=()) -> None:
         await self._retry(lambda: self.pool.execute(self._q(sql), *args))

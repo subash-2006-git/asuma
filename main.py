@@ -103,6 +103,21 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 
 
 @bot.event
+async def on_disconnect():
+    log.warning("gateway disconnected")
+
+
+@bot.event
+async def on_resumed():
+    log.info("gateway session resumed")
+
+
+@bot.event
+async def on_error(event_method, *args, **kwargs):
+    log.exception("unhandled error in %s", event_method)
+
+
+@bot.event
 async def on_ready():
     log.info("logged in as %s (%s guilds)", bot.user, len(bot.guilds))
 
