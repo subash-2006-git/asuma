@@ -44,6 +44,13 @@ Use Application Commands, plus Mute Members, Deafen Members and Read Message His
 No Administrator. Intents: `guilds`, `voice_states`, and the privileged `members` and `message_content`
 (VoiceGuard). Invite with scopes `bot applications.commands`.
 
+## Troubleshooting: 429 "blocked ... global rate limits"
+Discord blocks some shared hosting IPs (Render's free tier is a common one). The bot then logs
+`Discord is blocking this IP` and retries with a growing delay instead of crash-looping (restarts only make
+the block last longer). `/health` stays 200 while it waits (`ready: false` in the JSON); `/ready` is 503
+until Discord is connected. Fixes: wait (blocks usually clear within an hour), avoid redeploying repeatedly,
+set `DISCORD_PROXY`, or run the bot on a host with a dedicated IP.
+
 ## Layout
 - `main.py` – bot bootstrap, command sync, persistent panel registration
 - `tempvoice/db.py` – SQLite schema (`guild_config`, `temporary_channels`, `channel_permissions`)

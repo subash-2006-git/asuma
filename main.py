@@ -22,6 +22,14 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("tempvoice")
+# Render's health checker hits /health every 5s; don't log every request (keeps real errors visible).
+logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+
+# When Discord blocks our IP (HTTP 429 "global rate limits", common on shared hosts like Render) we wait
+# and retry inside the process instead of crashing: a crash makes the host restart us immediately,
+# which only hammers the API again and prolongs the block.
+BLOCKED_RETRY_START = 120      # seconds
+BLOCKED_RETRY_MAX = 1800
 
 
 class TempVoiceBot(commands.Bot):
@@ -34,7 +42,11 @@ class TempVoiceBot(commands.Bot):
         intents.members = True
         intents.guild_messages = True
         intents.message_content = True
-        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+        # Optional HTTP(S) proxy for all Discord traffic, e.g. when the host's IP is blocked by Discord.
+        proxy = os.getenv("DISCORD_PROXY") or None
+        super().__init__(command_prefix=commands.when_mentioned, intents=intents, proxy=proxy)
+        self.state = "starting"   # starting | blocked | ready
+        self._runner = None
         self.db = Database(os.getenv("DATABASE_PATH", "tempvoice.db"), url=os.getenv("DATABASE_URL"))
         self.tv = TempVoiceManager(
             self, self.db,
@@ -43,7 +55,6 @@ class TempVoiceBot(commands.Bot):
 
     async def setup_hook(self):
         await self.db.connect()
-        await self._start_health_server()
         await self.add_cog(TempVoiceCog(self))
         prefixes = [p.strip() for p in os.getenv("PREFIXES", "!,.").split(",") if p.strip()]
         await self.add_cog(VoiceGuardCog(self, self.db, prefixes))
@@ -56,20 +67,50 @@ class TempVoiceBot(commands.Bot):
         else:
             await self.tree.sync()
 
+    async def start(self, token: str, *, reconnect: bool = True) -> None:
+        """Bind the health port first, then log in, backing off if Discord blocks us with a 429."""
+        await self._start_health_server()
+        delay = BLOCKED_RETRY_START
+        while True:
+            try:
+                await super().start(token, reconnect=reconnect)
+                return
+            except discord.HTTPException as e:
+                if e.status != 429:
+                    raise
+                self.state = "blocked"
+                log.error("Discord is blocking this IP (429 global rate limit). Retrying in %ss. "
+                          "If this persists, the host's shared IP is blocked: set DISCORD_PROXY or "
+                          "move the bot to another host.", delay)
+                try:
+                    await self.http.close()
+                except Exception:
+                    pass
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, BLOCKED_RETRY_MAX)
+                self.state = "starting"
+
     async def _start_health_server(self):
         """Render web services must bind $PORT; an external pinger hits /health to keep it awake."""
         port = os.getenv("PORT")
-        if not port:
+        if not port or self._runner is not None:
             return
 
         async def health(_):
+            # Liveness: 200 whenever the process is up, so the host doesn't restart us while we wait
+            # out a Discord block. `ready` says whether the Discord connection is actually working.
             ready = self.is_ready()
-            return web.json_response({"status": "ok" if ready else "starting", "ready": ready},
-                                     status=200 if ready else 503)
+            return web.json_response({"status": "ok", "ready": ready,
+                                      "state": "ready" if ready else self.state})
+
+        async def ready(_):
+            ok = self.is_ready()
+            return web.json_response({"ready": ok}, status=200 if ok else 503)
 
         app = web.Application()
         app.router.add_get("/", health)
         app.router.add_get("/health", health)
+        app.router.add_get("/ready", ready)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, "0.0.0.0", int(port)).start()
@@ -81,7 +122,7 @@ class TempVoiceBot(commands.Bot):
         return
 
     async def close(self):
-        if getattr(self, "_runner", None):
+        if self._runner is not None:
             await self._runner.cleanup()
         await super().close()
         await self.db.close()
